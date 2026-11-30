@@ -145,7 +145,7 @@
    * servidor: [[id, fecha, item, cantidad, estado, modificado], ...] (lo que ya está en el Sheet)
    * locales: registros de este celular (mandan sobre los del Sheet con el mismo id).
    */
-  L.avance = function (lista, corte, servidor, locales) {
+  L.avance = function (lista, corte, servidor, locales, hasta) {
     const fc = (corte && corte.fecha) || '';
     const todos = {};
     (servidor || []).forEach(function (r) {
@@ -158,7 +158,7 @@
     const campo = {};
     Object.keys(todos).forEach(function (id) {
       const r = todos[id];
-      if (r.estado === 'ANULADO' || (fc && r.fecha <= fc)) return;
+      if (r.estado === 'ANULADO' || (fc && r.fecha <= fc) || (hasta && r.fecha > hasta)) return;
       campo[r.item] = (campo[r.item] || 0) + r.cantidad;
     });
     const items = {};
@@ -175,6 +175,121 @@
       hecho += Math.min(acum, t) * pu;
     });
     return { items: items, global: base > 0 ? hecho / base * 100 : 0, todos: todos };
+  };
+
+  // ── programación: cuánto se debería llevar (cronograma) ──
+  function fechaDe(iso) {
+    const p = iso.split('-').map(Number);
+    return new Date(p[0], p[1] - 1, p[2]);
+  }
+
+  /** Calendario de la obra: {lab: días que se trabaja (0 = lunes … 6 = domingo), fer: ['aaaa-mm-dd', …]}. */
+  L.esLaborable = function (iso, cal) {
+    if (!cal) return true;
+    const dow = (fechaDe(iso).getDay() + 6) % 7;
+    if (cal.lab && cal.lab.indexOf(dow) < 0) return false;
+    return !(cal.fer && cal.fer.indexOf(iso) >= 0);
+  };
+
+  /** Días de trabajo entre dos fechas, ambas incluidas. */
+  L.diasLab = function (ini, fin, cal) {
+    if (!ini || !fin || fin < ini) return 0;
+    let n = 0, d = ini, vueltas = 0;
+    while (d <= fin && vueltas++ < 5000) {
+      if (L.esLaborable(d, cal)) n++;
+      d = L.sumarDias(d, 1);
+    }
+    return n;
+  };
+
+  /**
+   * Plan de una partida a una fecha (al final de ese día), repartiendo su metrado en partes iguales
+   * entre sus días de trabajo. p: {t: metrado, ini, fin, dl: días de trabajo}. null si no tiene cronograma.
+   */
+  L.planPartida = function (p, fecha, cal) {
+    if (!p || !p.ini || !p.fin) return null;
+    const total = Number(p.t) || 0;
+    const dias = Number(p.dl) || L.diasLab(p.ini, p.fin, cal) || 1;
+    let hechos;
+    if (fecha < p.ini) hechos = 0;
+    else if (fecha >= p.fin) hechos = dias;
+    else hechos = Math.min(dias, L.diasLab(p.ini, fecha, cal));
+    const activa = fecha >= p.ini && fecha <= p.fin;
+    const porDia = total / dias;
+    return {
+      prog: L.redondear(total * hechos / dias, 6),
+      meta: activa && L.esLaborable(fecha, cal) ? L.redondear(porDia, 6) : 0,
+      porDia: L.redondear(porDia, 6), activa: activa, dias: dias,
+      pct: total > 0 ? hechos / dias * 100 : 0,
+    };
+  };
+
+  /**
+   * Avance programado de toda la obra a una fecha, según la programación mensual del programa.
+   * prog: [[inicio, fin, monto], …] (cada mes recortado al plazo de la obra); cd: costo directo total.
+   */
+  L.programadoGlobal = function (prog, cd, fecha, cal) {
+    if (!prog || !prog.length || !(cd > 0)) return null;
+    let acum = 0;
+    prog.forEach(function (m) {
+      const ini = m[0], fin = m[1], monto = Number(m[2]) || 0;
+      if (!ini || !fin) return;
+      if (fecha >= fin) acum += monto;
+      else if (fecha >= ini) {
+        const tot = L.diasLab(ini, fin, cal) || L.diasLab(ini, fin, null);
+        const hechos = L.diasLab(ini, fecha, cal) || 0;
+        acum += tot ? monto * Math.min(1, hechos / tot) : 0;
+      }
+    });
+    return { monto: acum, pct: acum / cd * 100 };
+  };
+
+  /**
+   * Partidas a mostrar en «Meta del día»: las que se ejecutan ese día y las que ya debían terminar y no
+   * terminaron. Ordenadas: más atrasadas primero, luego las críticas.
+   * hechos: {item: metrado acumulado real a esa fecha}; delDia: {item: metrado anotado ese día}.
+   */
+  /** Partidas globales que duran todo el plazo (agua, energía, seguridad…): no tienen meta diaria real. */
+  L.esContinua = function (p, plan) {
+    const u = L.normalizar(p.u).replace(/\./g, '');
+    return ['glb', 'gbl', 'global', 'est', 'mes', 'meses'].indexOf(u) >= 0 && (plan ? plan.dias : 0) > 7;
+  };
+
+  L.metasDelDia = function (lista, fecha, cal, hechos, delDia) {
+    const out = [];
+    const ayer = L.sumarDias(fecha, -1);
+    (lista || []).forEach(function (p) {
+      const pl = L.planPartida(p, fecha, cal);
+      if (!pl || L.esContinua(p, pl)) return;
+      const real = Number(hechos[p.c]) || 0;
+      const hoy = Number(delDia[p.c]) || 0;
+      const total = Number(p.t) || 0;
+      const tol = Math.max(1e-6, total * 0.001);
+      const vencida = fecha > p.fin && total - real > tol;
+      if (!pl.activa && !vencida) return;
+      // Atraso con el que empezó el día: lo programado hasta ayer contra lo que se llevaba antes de hoy
+      const atraso = L.redondear(L.planPartida(p, ayer, cal).prog - (real - hoy), 6);
+      out.push({
+        p: p, plan: pl, real: real, hoy: hoy, vencida: vencida,
+        atraso: atraso, atrasoPct: total > 0 ? atraso / total * 100 : 0, critica: !!Number(p.cr),
+        falta: Math.max(0, L.redondear(pl.prog - real, 6)),       // lo que falta hoy para terminar el día al día
+      });
+    });
+    out.sort(function (a, b) {
+      const aa = a.atrasoPct > 0.5 ? 1 : 0, bb = b.atrasoPct > 0.5 ? 1 : 0;
+      if (aa !== bb) return bb - aa;
+      if (aa && bb && a.atrasoPct !== b.atrasoPct) return b.atrasoPct - a.atrasoPct;
+      if (a.critica !== b.critica) return a.critica ? -1 : 1;
+      return a.p.c < b.p.c ? -1 : 1;
+    });
+    return out;
+  };
+
+  /** Partidas que empiezan en los próximos «dias» días (para prever material y personal). */
+  L.proximas = function (lista, fecha, dias) {
+    const hasta = L.sumarDias(fecha, dias);
+    return (lista || []).filter(function (p) { return p.ini && p.ini > fecha && p.ini <= hasta; })
+      .sort(function (a, b) { return a.ini < b.ini ? -1 : a.ini > b.ini ? 1 : (a.c < b.c ? -1 : 1); });
   };
 
   // ── enlace de vinculación (lo genera el programa) ──

@@ -1,6 +1,6 @@
 /* Metrado de Campo — guarda la app en el celular para que abra sin internet.
    Al publicar una versión nueva, cambie VERSION: el celular la descarga sola la próxima vez que tenga señal. */
-const VERSION = 'mc-v1.0.0';
+const VERSION = 'mc-v1.1.0';
 const ARCHIVOS = ['./', 'index.html', 'estilos.css', 'logica.js', 'app.js', 'manifest.webmanifest',
                   'icono-192.png', 'icono-512.png'];
 

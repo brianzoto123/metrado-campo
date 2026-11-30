@@ -2,7 +2,7 @@
 (function () {
   'use strict';
   const L = window.Logica;
-  const VERSION_APP = '1.0.0';
+  const VERSION_APP = '1.1.0';
   const TIPOS_NOTA = ['Ocurrencia', 'Incidencia', 'Consulta / pedido', 'Material', 'Personal y equipo',
                       'Clima', 'Seguridad', 'Otro'];
   const $ = function (s) { return document.querySelector(s); };
@@ -60,6 +60,8 @@
   function ponerPartidas(p) {
     E.partidas = p;
     E.mapa = {};
+    E.cal = p && p.extra && p.extra.cal ? p.extra.cal : null;
+    E.conPlan = !!(p && p.lista && p.lista.some(function (x) { return x.ini && x.fin; }));
     if (p && p.lista) p.lista.forEach(function (x) { E.mapa[x.c] = x; });
   }
 
@@ -83,10 +85,29 @@
     return n;
   }
 
-  function calcAvance() {
+  function calcAvance(hasta) {
     const lista = E.partidas ? E.partidas.lista : [];
     const regs = Object.keys(E.registros).map(function (id) { return E.registros[id]; });
-    return L.avance(lista, E.partidas ? E.partidas.corte : null, E.servidor, regs);
+    return L.avance(lista, E.partidas ? E.partidas.corte : null, E.servidor, regs, hasta);
+  }
+
+  /** Programado vs real de toda la obra a una fecha (null si el programa no envió la programación). */
+  function planGlobal(fecha, av) {
+    const ex = E.partidas && E.partidas.extra;
+    if (!ex) return null;
+    const pg = L.programadoGlobal(ex.prog, ex.cd, fecha, E.cal);
+    if (!pg) return null;
+    return { prog: pg.pct, real: av.global, dif: av.global - pg.pct };
+  }
+
+  /** Metrado anotado en una fecha por partida (de este celular y de los demás). */
+  function anotadoEn(fecha, av) {
+    const out = {};
+    Object.keys(av.todos).forEach(function (id) {
+      const r = av.todos[id];
+      if (r.fecha === fecha && r.estado !== 'ANULADO') out[r.item] = (out[r.item] || 0) + r.cantidad;
+    });
+    return out;
   }
 
   function recordar(lista, valor, max) {
@@ -144,8 +165,10 @@
       const p = {
         obra: res.obra, corte: res.corte || { fecha: '', val: '' }, version: res.version_partidas,
         recibido: new Date().toISOString(),
+        extra: res.extra || null,
         lista: (res.partidas || []).map(function (f) {
-          return { c: f[0], d: f[1], u: f[2], t: Number(f[3]) || 0, pu: Number(f[4]) || 0, v: Number(f[5]) || 0, g: f[6] || '' };
+          return { c: f[0], d: f[1], u: f[2], t: Number(f[3]) || 0, pu: Number(f[4]) || 0, v: Number(f[5]) || 0, g: f[6] || '',
+                   ini: f[7] || '', fin: f[8] || '', dl: Number(f[9]) || 0, cr: Number(f[10]) || 0 };
         }),
       };
       ponerPartidas(p);
@@ -352,10 +375,80 @@
       '<button class="btn prim" data-accion="actualizar-partidas">Descargar partidas</button></div>';
   }
 
-  function barra(pct) {
+  /** Barra de avance; «marca» = dónde debería estar según el cronograma (raya negra). */
+  function barra(pct, marca) {
     const p = Math.max(0, Math.min(100, pct));
-    return '<div class="barra"><i class="' + (pct > 100.0001 ? 'exceso' : pct >= 99.9999 ? 'lleno' : '') +
-      '" style="width:' + p.toFixed(1) + '%"></i></div>';
+    const atrasada = marca != null && pct + 0.5 < marca;
+    return '<div class="barra"><i class="' + (pct > 100.0001 ? 'exceso' : pct >= 99.9999 ? 'lleno' : atrasada ? 'atraso' : '') +
+      '" style="width:' + p.toFixed(1) + '%"></i>' +
+      (marca != null ? '<b class="marca" style="left:' + Math.max(0, Math.min(100, marca)).toFixed(1) + '%"></b>' : '') +
+      '</div>';
+  }
+
+  // ── plan del día (cronograma) ──
+  function htmlPlanGlobal(fecha, pg) {
+    if (!pg) return '';
+    const atraso = pg.dif < -0.05;
+    return '<div class="caja plan-global"><div class="pg-fila"><span>Programado al ' + L.fechaCorta(fecha).slice(0, 5) +
+      '<b>' + L.fmt(pg.prog, 2) + ' %</b></span><span>Real<b class="' + (atraso ? 'rojo' : 'verde') + '">' +
+      L.fmt(pg.real, 2) + ' %</b></span><span>' + (atraso ? 'Atraso' : 'Adelanto') + '<b class="' +
+      (atraso ? 'rojo' : 'verde') + '">' + L.fmt(Math.abs(pg.dif), 2) + ' %</b></span></div>' +
+      barra(pg.real, pg.prog) + '<small class="tenue">Raya negra = donde debería estar la obra según la programación. ' +
+      'Avance ponderado por monto.</small></div>';
+  }
+
+  function tarjetaMeta(m) {
+    const p = m.p;
+    const u = esc(p.u);
+    const pctReal = p.t > 0 ? m.real / p.t * 100 : 0;
+    const linea = m.vencida
+      ? '<small class="rojo">Debió terminar el ' + L.fechaCorta(p.fin) + ' · le falta ' + L.fmtCant(p.t - m.real) + ' ' + u + '</small>'
+      : '<small>Meta diaria <b>' + L.fmtCant(m.plan.meta || m.plan.porDia) + '</b> ' + u + ' · anotado hoy <b>' +
+        L.fmtCant(m.hoy) + '</b> · termina ' + L.fechaCorta(p.fin).slice(0, 5) + '</small>';
+    const estado = m.atraso > Math.max(1e-6, p.t * 0.005)
+      ? '<small class="rojo">Empezó el día con atraso de ' + L.fmtCant(m.atraso) + ' ' + u + '</small>'
+      : '<small class="verde">Empezó el día al día</small>';
+    const der = m.falta > 1e-9
+      ? '<small>FALTA HOY</small><b>' + L.fmtCant(m.falta) + '</b><small>' + u + '</small>'
+      : '<small>HOY</small><b class="verde">✓</b><small>al día</small>';
+    return '<div class="tarjeta meta' + (m.atrasoPct > 0.5 ? ' atrasada' : '') + (m.falta <= 1e-9 ? ' cumplida' : '') +
+      '" data-accion="metrar-plan" data-c="' + esc(p.c) + '"><div class="t-izq"><b>' + esc(p.c) + '</b>' +
+      (m.critica ? ' <span class="chip critica">crítica</span>' : '') + ' <span class="desc">' + esc(p.d) + '</span>' +
+      linea + estado + barra(pctReal, m.plan.pct) + '<small class="tenue">Lleva ' + L.fmtCant(m.real) + ' de ' +
+      L.fmtCant(p.t) + ' ' + u + ' · al terminar hoy debería llevar ' + L.fmtCant(m.plan.prog) + '</small></div>' +
+      '<div class="t-der">' + der + '</div></div>';
+  }
+
+  function htmlPlanDelDia(fecha, av) {
+    if (!E.partidas || !E.partidas.lista.length) return '';
+    const pg = planGlobal(fecha, av);
+    let h = htmlPlanGlobal(fecha, pg);
+    if (!E.conPlan) {
+      return h + (pg ? '<p class="tenue">Para ver la meta de cada partida, importe el cronograma (XML) en el programa ' +
+        '(Partidas → Programación Mensual → Importar XML) y vuelva a «Enviar partidas al celular».</p>' : '');
+    }
+    const hechos = {};
+    Object.keys(av.items).forEach(function (c) { hechos[c] = av.items[c].acum; });
+    const metas = L.metasDelDia(E.partidas.lista, fecha, E.cal, hechos, anotadoEn(fecha, av));
+    const atrasadas = metas.filter(function (m) { return m.atrasoPct > 0.5; }).length;
+    h += '<h3>Meta del día · ' + metas.length + ' partida' + (metas.length === 1 ? '' : 's') +
+      (atrasadas ? ' <span class="rojo">(' + atrasadas + ' atrasada' + (atrasadas === 1 ? '' : 's') + ')</span>' : '') + '</h3>';
+    if (!metas.length) h += '<p class="tenue">Según el cronograma no hay partidas programadas este día.</p>';
+    const ver = E.verTodoPlan ? metas : metas.slice(0, 6);
+    ver.forEach(function (m) { h += tarjetaMeta(m); });
+    if (metas.length > ver.length) {
+      h += '<button class="btn ancho" data-accion="ver-todo-plan">Ver las ' + metas.length + ' partidas del día</button>';
+    } else if (E.verTodoPlan && metas.length > 6) {
+      h += '<button class="btn ancho" data-accion="ver-todo-plan">Mostrar menos</button>';
+    }
+    const prox = L.proximas(E.partidas.lista, fecha, 7);
+    if (prox.length) {
+      h += '<h3>Empiezan en los próximos 7 días</h3><div class="caja proximas">' + prox.slice(0, 12).map(function (p) {
+        return '<div class="fila-prox"><span><b>' + esc(p.c) + '</b> ' + esc(p.d) + '</span><small>' +
+          L.fechaCorta(p.ini).slice(0, 5) + ' · ' + L.fmtCant(p.t) + ' ' + esc(p.u) + '</small></div>';
+      }).join('') + (prox.length > 12 ? '<small class="tenue">… y ' + (prox.length - 12) + ' más</small>' : '') + '</div>';
+    }
+    return h;
   }
 
   const VISTAS = {};
@@ -403,7 +496,8 @@
       notas.length + ' nota' + (notas.length === 1 ? '' : 's') + '</p>';
     h += '<div class="acciones"><button class="btn prim" data-accion="nuevo-registro">＋ Metrado</button>' +
       '<button class="btn" data-accion="nueva-nota">＋ Nota</button></div>';
-    h += '<h3>Metrados</h3>';
+    h += htmlPlanDelDia(f, calcAvance(f));
+    h += '<h3>Metrados anotados</h3>';
     if (!regs.length) h += '<p class="tenue">Nada registrado este día.</p>';
     regs.forEach(function (r) {
       h += '<div class="tarjeta" data-accion="editar-registro" data-id="' + esc(r.id) + '">' +
@@ -633,9 +727,19 @@
   // ── avance ──
   function listaAvance(av) {
     const q = L.normalizar(E.buscarAvance);
+    // Se compara con lo programado hasta AYER (lo de hoy todavía se está haciendo)
+    const ayer = L.sumarDias(L.hoyISO(), -1);
+    const planes = {};
+    const atrasada = {};
+    E.partidas.lista.forEach(function (p) {
+      const pl = L.planPartida(p, ayer, E.cal);
+      planes[p.c] = pl;
+      atrasada[p.c] = !!pl && !L.esContinua(p, pl) && pl.prog - av.items[p.c].acum > Math.max(1e-6, p.t * 0.005);
+    });
     const lista = E.partidas.lista.filter(function (p) {
       const a = av.items[p.c];
       if (q && L.normalizar(p.c + ' ' + p.d + ' ' + p.g).indexOf(q) < 0) return false;
+      if (E.filtroAvance === 'atrasadas') return atrasada[p.c];
       if (E.filtroAvance === 'avance') return a.acum > 0;
       if (E.filtroAvance === 'campo') return a.campo > 0;
       if (E.filtroAvance === 'exceso') return a.exceso;
@@ -646,11 +750,14 @@
     if (!lista.length) h += '<p class="tenue">Ninguna partida en este filtro.</p>';
     lista.slice(0, 400).forEach(function (p) {
       const a = av.items[p.c];
+      const pl = planes[p.c];
       h += '<div class="fila-av" data-accion="ver-partida" data-c="' + esc(p.c) + '">' +
         '<div class="fa-cab"><b>' + esc(p.c) + '</b><span class="desc">' + esc(p.d) + '</span>' +
-        '<b class="' + (a.exceso ? 'rojo' : '') + '">' + L.fmt(a.pct, 1) + '%</b></div>' + barra(a.pct) +
+        '<b class="' + (a.exceso ? 'rojo' : '') + '">' + L.fmt(a.pct, 1) + '%</b></div>' + barra(a.pct, pl ? pl.pct : null) +
         '<small>' + L.fmtCant(a.acum) + ' / ' + L.fmtCant(p.t) + ' ' + esc(p.u) +
-        (a.campo ? ' · campo +' + L.fmtCant(a.campo) : '') + ' · saldo ' + L.fmtCant(a.saldo) + '</small></div>';
+        (a.campo ? ' · campo +' + L.fmtCant(a.campo) : '') + ' · saldo ' + L.fmtCant(a.saldo) +
+        (pl && (pl.pct > 0 || a.acum > 0) ? ' · <span class="' + (atrasada[p.c] ? 'rojo' : '') + '">a ayer debía ' +
+          L.fmt(pl.pct, 0) + '%</span>' : '') + '</small></div>';
     });
     return h;
   }
@@ -662,13 +769,18 @@
     const chip = function (v, t) {
       return '<button class="' + (E.filtroAvance === v ? 'act' : '') + '" data-accion="filtro-avance" data-f="' + v + '">' + t + '</button>';
     };
+    const pg = planGlobal(L.hoyISO(), av);
     let h = '<div class="caja global"><small>AVANCE FÍSICO (ponderado por monto)</small><b>' + L.fmt(av.global, 2) + ' %</b>' +
-      barra(av.global) + '<small class="tenue">Valorizado ' + (c.val ? 'hasta la Val. N° ' + esc(c.val) : '') +
+      barra(av.global, pg ? pg.prog : null) +
+      (pg ? '<small>Programado a hoy: <b class="' + (pg.dif < -0.05 ? 'rojo' : 'verde') + '">' + L.fmt(pg.prog, 2) + ' %</b> → ' +
+        (pg.dif < -0.05 ? 'atraso ' : 'adelanto ') + L.fmt(Math.abs(pg.dif), 2) + ' %</small>' : '') +
+      '<small class="tenue">Valorizado ' + (c.val ? 'hasta la Val. N° ' + esc(c.val) : '') +
       (c.fecha ? ' (al ' + L.fechaCorta(c.fecha) + ')' : '') + ' + metrado de campo posterior</small></div>';
     h += '<div class="buscador"><input id="buscar-avance" type="search" placeholder="Buscar partida" value="' +
       esc(E.buscarAvance) + '"></div>';
-    h += '<div class="chips">' + chip('todas', 'Todas') + chip('campo', 'Con campo') + chip('avance', 'Con avance') +
-      chip('exceso', 'Excedidas') + chip('sin', 'Sin iniciar') + '</div>';
+    h += '<div class="chips">' + chip('todas', 'Todas') + (E.conPlan ? chip('atrasadas', 'Atrasadas') : '') +
+      chip('campo', 'Con campo') + chip('avance', 'Con avance') + chip('exceso', 'Excedidas') +
+      chip('sin', 'Sin iniciar') + '</div>';
     return h + '<div id="lista-avance">' + listaAvance(av) + '</div>';
   };
   DESPUES.avance = function () {
@@ -691,6 +803,18 @@
     let h = infoPartida(p).replace('data-accion="cambiar-partida"', '').replace('<small class="tenue">Toque para cambiar de partida</small>', '');
     h += '<p class="tenue">Valorizado hasta el corte: <b>' + L.fmtCant(p.v) + ' ' + esc(p.u) + '</b>. ' +
       'Campo posterior: <b>' + L.fmtCant(av.items[p.c].campo) + '</b>.</p>';
+    const pl = L.planPartida(p, L.hoyISO(), E.cal);
+    if (pl) {
+      const plAyer = L.planPartida(p, L.sumarDias(L.hoyISO(), -1), E.cal);
+      const atraso = plAyer.prog - av.items[p.c].acum;
+      h += '<div class="caja"><small>CRONOGRAMA' + (Number(p.cr) ? ' · <span class="rojo">ruta crítica</span>' : '') +
+        '</small><p>Del <b>' + L.fechaCorta(p.ini) + '</b> al <b>' + L.fechaCorta(p.fin) + '</b> (' + pl.dias + ' días)</p>' +
+        '<p>Meta diaria: <b>' + L.fmtCant(pl.porDia) + ' ' + esc(p.u) + '</b></p>' +
+        '<p>Hasta ayer debía llevar <b>' + L.fmtCant(plAyer.prog) + '</b> · lleva <b>' + L.fmtCant(av.items[p.c].acum) +
+        '</b> · al terminar hoy debería llevar <b>' + L.fmtCant(pl.prog) + '</b> (' + L.fmt(pl.pct, 1) + ' %)</p>' +
+        (atraso > Math.max(1e-6, p.t * 0.005) ? '<p class="rojo">Atraso: ' + L.fmtCant(atraso) + ' ' + esc(p.u) + '</p>'
+          : '<p class="verde">Al día</p>') + '</div>';
+    }
     h += '<div class="acciones"><button class="btn prim" data-accion="metrar-esta" data-c="' + esc(p.c) + '">＋ Metrar esta partida</button></div>';
     h += '<h3>Registros de campo</h3>';
     if (!regs.length) h += '<p class="tenue">Sin registros.</p>';
@@ -933,6 +1057,8 @@
     'elegir-otra': function () { E.elegirPara = 'registro'; E.form.cambiando = true; E.busqueda = ''; ir('elegir'); },
     'editar-registro': function (el) { editarRegistro(el.dataset.id); if (E.form) ir('form'); },
     'metrar-esta': function (el) { nuevoRegistro(el.dataset.c); E.form.fecha = L.hoyISO(); ir('form'); },
+    'metrar-plan': function (el) { nuevoRegistro(el.dataset.c); ir('form'); },
+    'ver-todo-plan': function () { E.verTodoPlan = !E.verTodoPlan; render(); },
     modo: function (el) {
       const m = el.dataset.m;
       if (E.form.modo === m) return;
