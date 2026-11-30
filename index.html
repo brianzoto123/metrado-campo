@@ -15,6 +15,10 @@
 <div id="app"><p class="cargando">Cargando…</p></div>
 <div id="aviso" class="aviso" hidden></div>
 <noscript>Active JavaScript para usar Metrado de Campo.</noscript>
+<script>
+// Si se abre el enlace de una obra con la app ya abierta (solo cambia lo que va después de #), recargar para leerlo
+window.addEventListener('hashchange', function () { if (location.hash.indexOf('vincular=') >= 0) location.reload(); });
+</script>
 <script src="logica.js"></script>
 <script src="app.js"></script>
 </body>
