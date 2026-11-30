@@ -292,6 +292,110 @@
       .sort(function (a, b) { return a.ini < b.ini ? -1 : a.ini > b.ini ? 1 : (a.c < b.c ? -1 : 1); });
   };
 
+  /**
+   * Botones de llenado rápido de una tarjeta de meta: [{et, cant}] sin repetir cantidades.
+   * m: elemento de L.metasDelDia.
+   */
+  L.opcionesRapidas = function (m) {
+    const p = m.p;
+    const total = Number(p.t) || 0;
+    const tol = Math.max(1e-6, total * 0.001);
+    const saldo = L.redondear(total - m.real, 6);
+    const ops = [];
+    function op(et, cant) {
+      cant = L.redondear(Math.min(cant, saldo), 6);
+      if (cant > tol && !ops.some(function (o) { return Math.abs(o.cant - cant) <= tol; })) ops.push({ et: et, cant: cant });
+    }
+    if (m.vencida) {
+      op('Completar', saldo);
+    } else {
+      op('Meta del día', m.plan.meta);
+      op('Ponerse al día', m.falta);
+      if (saldo <= m.falta + tol || m.plan.meta >= saldo - tol) op('Terminar', saldo);
+    }
+    return ops;
+  };
+
+  function cmpCodigo(a, b) { return a < b ? -1 : a > b ? 1 : 0; }
+
+  /**
+   * Resumen de un día para el cuaderno de obra.
+   * todos: registros de todos los celulares ({id: {fecha, item, cantidad, estado}}); locales: registros de este
+   * celular por id (para ubicación y observación); acum: {item: metrado acumulado al final de ese día}.
+   */
+  L.resumenDia = function (lista, fecha, todos, locales, notas, acum) {
+    const porItem = {};
+    Object.keys(todos || {}).forEach(function (id) {
+      const r = todos[id];
+      if (r.fecha !== fecha || r.estado === 'ANULADO') return;
+      const x = porItem[r.item] || (porItem[r.item] = { cant: 0, n: 0, ubic: [], obs: [] });
+      x.cant += Number(r.cantidad) || 0;
+      x.n++;
+      const loc = locales && locales[id];
+      if (loc) {
+        if (loc.ubicacion && x.ubic.indexOf(loc.ubicacion) < 0) x.ubic.push(loc.ubicacion);
+        if (loc.obs && x.obs.indexOf(loc.obs) < 0) x.obs.push(loc.obs);
+      }
+    });
+    const mapa = {};
+    (lista || []).forEach(function (p) { mapa[p.c] = p; });
+    const grupos = [], idx = {};
+    Object.keys(porItem).sort(cmpCodigo).forEach(function (c) {
+      const p = mapa[c] || { c: c, d: '(ítem que no está en el presupuesto)', u: '', t: 0, g: '' };
+      const x = porItem[c];
+      const g = p.g || '';
+      if (!Object.prototype.hasOwnProperty.call(idx, g)) {
+        idx[g] = grupos.length;
+        grupos.push({ g: g, filas: [] });
+      }
+      const a = L.redondear(Number(acum && acum[c]) || 0, 6), t = Number(p.t) || 0;
+      grupos[idx[g]].filas.push({ c: c, d: p.d, u: p.u, cant: L.redondear(x.cant, 6), n: x.n, acum: a, total: t,
+                                  pct: t > 0 ? a / t * 100 : 0, ubic: x.ubic, obs: x.obs });
+    });
+    const delDia = (notas || []).filter(function (n) { return n.fecha === fecha && n.estado !== 'ANULADO'; })
+      .sort(function (a, b) { return cmpCodigo(a.registrado || '', b.registrado || ''); });
+    return { fecha: fecha, grupos: grupos, notas: delDia, partidas: Object.keys(porItem).length };
+  };
+
+  /** Texto del resumen del día, listo para pasarlo al cuaderno de obra. avance: {real, prog} en % o null. */
+  L.textoResumen = function (res, obra, avance) {
+    const l = ['RESUMEN DEL DÍA PARA EL CUADERNO DE OBRA'];
+    if (obra) l.push('Obra: ' + obra);
+    l.push('Fecha: ' + L.diaSemana(res.fecha) + ' ' + L.fechaCorta(res.fecha));
+    l.push('');
+    l.push('TRABAJOS EJECUTADOS:');
+    if (!res.grupos.length) l.push('  (no se anotaron metrados este día)');
+    let n = 0;
+    res.grupos.forEach(function (g) {
+      if (g.g) l.push('  ' + g.g.toUpperCase());
+      g.filas.forEach(function (f) {
+        n++;
+        l.push('   ' + n + '. ' + f.c + ' ' + f.d + ': ' + L.fmtCant(f.cant) + ' ' + f.u +
+          (f.total > 0 ? ' (acumulado ' + L.fmtCant(f.acum) + ' de ' + L.fmtCant(f.total) + ' ' + f.u + ', ' +
+            L.fmt(f.pct, 2) + ' %)' : '') + (f.ubic.length ? ' — ' + f.ubic.join('; ') : ''));
+        f.obs.forEach(function (o) { l.push('      Obs.: ' + o); });
+      });
+    });
+    l.push('');
+    l.push('OCURRENCIAS:');
+    if (!res.notas.length) l.push('  (sin notas)');
+    res.notas.forEach(function (nt) {
+      l.push('  - [' + nt.tipo + ']' + (nt.item ? ' (Partida ' + nt.item + ')' : '') + ' ' +
+        String(nt.texto || '').replace(/\s*\n\s*/g, ' '));
+    });
+    if (avance) {
+      l.push('');
+      let t = 'AVANCE FÍSICO ACUMULADO: ' + L.fmt(avance.real, 2) + ' %';
+      if (avance.prog != null) {
+        const d = avance.real - avance.prog;
+        t += ' (programado ' + L.fmt(avance.prog, 2) + ' %; ' + (d >= -0.005 ? 'adelanto ' : 'atraso ') +
+          L.fmt(Math.abs(d), 2) + ' %)';
+      }
+      l.push(t);
+    }
+    return l.join('\n');
+  };
+
   // ── enlace de vinculación (lo genera el programa) ──
   L.codificarVinculo = function (obj) {
     const b64 = btoa(unescape(encodeURIComponent(JSON.stringify(obj))));

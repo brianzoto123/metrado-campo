@@ -2,7 +2,7 @@
 (function () {
   'use strict';
   const L = window.Logica;
-  const VERSION_APP = '1.1.0';
+  const VERSION_APP = '1.3.0';
   const TIPOS_NOTA = ['Ocurrencia', 'Incidencia', 'Consulta / pedido', 'Material', 'Personal y equipo',
                       'Clima', 'Seguridad', 'Otro'];
   const $ = function (s) { return document.querySelector(s); };
@@ -411,12 +411,18 @@
     const der = m.falta > 1e-9
       ? '<small>FALTA HOY</small><b>' + L.fmtCant(m.falta) + '</b><small>' + u + '</small>'
       : '<small>HOY</small><b class="verde">✓</b><small>al día</small>';
+    const ops = L.opcionesRapidas(m);
+    const rapido = ops.length ? '<div class="rapido"><span>⚡ Anotar el ' + L.fechaCorta(E.fecha).slice(0, 5) + ':</span>' +
+      ops.map(function (o) {
+        return '<button class="mini-btn" data-accion="rapido" data-c="' + esc(p.c) + '" data-cant="' + o.cant + '">' +
+          esc(o.et) + ' <b>' + L.fmtCant(o.cant) + '</b></button>';
+      }).join('') + '</div>' : '';
     return '<div class="tarjeta meta' + (m.atrasoPct > 0.5 ? ' atrasada' : '') + (m.falta <= 1e-9 ? ' cumplida' : '') +
       '" data-accion="metrar-plan" data-c="' + esc(p.c) + '"><div class="t-izq"><b>' + esc(p.c) + '</b>' +
       (m.critica ? ' <span class="chip critica">crítica</span>' : '') + ' <span class="desc">' + esc(p.d) + '</span>' +
       linea + estado + barra(pctReal, m.plan.pct) + '<small class="tenue">Lleva ' + L.fmtCant(m.real) + ' de ' +
-      L.fmtCant(p.t) + ' ' + u + ' · al terminar hoy debería llevar ' + L.fmtCant(m.plan.prog) + '</small></div>' +
-      '<div class="t-der">' + der + '</div></div>';
+      L.fmtCant(p.t) + ' ' + u + ' · al terminar el día debería llevar ' + L.fmtCant(m.plan.prog) + '</small>' + rapido +
+      '</div><div class="t-der">' + der + '</div></div>';
   }
 
   function htmlPlanDelDia(fecha, av) {
@@ -496,6 +502,7 @@
       notas.length + ' nota' + (notas.length === 1 ? '' : 's') + '</p>';
     h += '<div class="acciones"><button class="btn prim" data-accion="nuevo-registro">＋ Metrado</button>' +
       '<button class="btn" data-accion="nueva-nota">＋ Nota</button></div>';
+    h += '<button class="btn ancho" data-accion="ver-resumen">📋 Resumen del día para el cuaderno de obra</button>';
     h += htmlPlanDelDia(f, calcAvance(f));
     h += '<h3>Metrados anotados</h3>';
     if (!regs.length) h += '<p class="tenue">Nada registrado este día.</p>';
@@ -521,6 +528,59 @@
       '<p>' + esc(n.texto).replace(/\n/g, '<br>') + '</p></div>' +
       '<div class="t-der"><small>' + (n.pend ? '⏳' : '✓') + '</small></div></div>';
   }
+
+  // ── resumen del día para el cuaderno de obra ──
+  function datosResumen() {
+    const f = E.fecha;
+    const av = calcAvance(f);
+    const acum = {};
+    Object.keys(av.items).forEach(function (c) { acum[c] = av.items[c].acum; });
+    const notas = Object.keys(E.notas).map(function (id) { return E.notas[id]; });
+    const res = L.resumenDia(E.partidas ? E.partidas.lista : [], f, av.todos, E.registros, notas, acum);
+    const pg = planGlobal(f, av);
+    const avance = pg ? { real: pg.real, prog: pg.prog } : (E.partidas ? { real: av.global, prog: null } : null);
+    return { res: res, avance: avance, texto: L.textoResumen(res, obra() ? obra().nombre : '', avance) };
+  }
+
+  VISTAS.resumen = function () {
+    const f = E.fecha;
+    const d = datosResumen();
+    let h = '<div class="fecha-nav"><button data-accion="dia" data-n="-1">◀</button>' +
+      '<label><span>' + (f === L.hoyISO() ? 'HOY · ' : '') + L.diaSemana(f) + '</span>' +
+      '<input type="date" id="in-fecha-res" value="' + f + '"></label>' +
+      '<button data-accion="dia" data-n="1">▶</button></div>';
+    h += '<h2 class="res-titulo">Resumen para el cuaderno de obra</h2>';
+    if (d.avance) {
+      h += '<div class="caja"><small>AVANCE FÍSICO ACUMULADO AL ' + L.fechaCorta(f) + '</small><p><b>' + L.fmt(d.avance.real, 2) +
+        ' %</b>' + (d.avance.prog != null ? ' · programado ' + L.fmt(d.avance.prog, 2) + ' %' : '') + '</p></div>';
+    }
+    h += '<h3>Trabajos ejecutados · ' + d.res.partidas + ' partida' + (d.res.partidas === 1 ? '' : 's') + '</h3>';
+    if (!d.res.grupos.length) h += '<p class="tenue">No se anotaron metrados este día.</p>';
+    d.res.grupos.forEach(function (g) {
+      if (g.g) h += '<p class="res-grupo">' + esc(g.g) + '</p>';
+      g.filas.forEach(function (x) {
+        h += '<div class="tarjeta res"><div class="t-izq"><b>' + esc(x.c) + '</b> <span class="desc">' + esc(x.d) + '</span>' +
+          (x.total > 0 ? '<small class="tenue">Acumulado ' + L.fmtCant(x.acum) + ' de ' + L.fmtCant(x.total) + ' ' + esc(x.u) +
+            ' (' + L.fmt(x.pct, 1) + ' %)</small>' : '') +
+          (x.ubic.length ? '<small>' + esc(x.ubic.join(' · ')) + '</small>' : '') +
+          x.obs.map(function (o) { return '<small>Obs.: ' + esc(o) + '</small>'; }).join('') + '</div>' +
+          '<div class="t-der"><small>DEL DÍA</small><b>' + L.fmtCant(x.cant) + '</b><small>' + esc(x.u) +
+          (x.n > 1 ? ' · ' + x.n + ' reg.' : '') + '</small></div></div>';
+      });
+    });
+    h += '<h3>Ocurrencias · ' + d.res.notas.length + '</h3>';
+    if (!d.res.notas.length) h += '<p class="tenue">Sin notas este día.</p>';
+    d.res.notas.forEach(function (n) { h += tarjetaNota(n); });
+    h += '<h3>Texto para copiar</h3><textarea id="txt-resumen" class="txt-resumen" rows="12" readonly>' + esc(d.texto) +
+      '</textarea>';
+    h += '<div class="acciones fijas"><button class="btn" data-accion="compartir-resumen">Compartir</button>' +
+      '<button class="btn prim" data-accion="copiar-resumen">📋 Copiar</button></div>';
+    return h;
+  };
+  DESPUES.resumen = function () {
+    const inp = $('#in-fecha-res');
+    if (inp) inp.addEventListener('change', function () { if (inp.value) { E.fecha = inp.value; render(); } });
+  };
 
   // ── elegir partida ──
   function itemsBusqueda() {
@@ -634,6 +694,7 @@
     }
     h += '<div class="total" id="total-form">' + (t.error ? '<span class="tenue">' + esc(t.error) + '</span>'
       : 'Total: <b>' + L.fmtCant(t.total) + ' ' + esc(p.u) + '</b>') + '</div>';
+    h += '<div id="plan-form">' + htmlPlanForm() + '</div>';
     h += '<label class="campo">Ubicación (opcional)<input data-campo="ubicacion" list="lista-ubic" value="' +
       esc(f.ubicacion) + '" placeholder="Ej. Bloque A, 1er piso, eje 2-3"></label>' +
       '<datalist id="lista-ubic">' + E.ubicaciones.map(function (u) { return '<option value="' + esc(u) + '">'; }).join('') +
@@ -650,6 +711,45 @@
     if (c && !E.form.cantidad && !E.form.id) c.focus();
   };
 
+  /** Debajo de la cantidad: cuánto se debía llevar hasta la fecha del metrado y cuánto falta (en rojo si falta). */
+  function htmlPlanForm() {
+    const f = E.form;
+    const p = f && E.mapa[f.item];
+    if (!p || !f.fecha) return '';
+    const pl = L.planPartida(p, f.fecha, E.cal);
+    if (!pl) return '';
+    const u = esc(p.u);
+    const dia = L.fechaCorta(f.fecha).slice(0, 5);
+    if (f.fecha < p.ini) {
+      return '<div class="plan-form bien">Según el cronograma esta partida empieza el <b>' + L.fechaCorta(p.ini) +
+        '</b> (meta diaria ' + L.fmtCant(pl.porDia) + ' ' + u + ').</div>';
+    }
+    // Lo que se lleva hasta ese día, sin contar este mismo metrado si se está corrigiendo
+    const corte = (E.partidas.corte && E.partidas.corte.fecha) || '';
+    const cuenta = function (fecha) { return !corte || fecha > corte; };
+    const it = calcAvance(f.fecha).items[p.c];
+    let lleva = it ? it.acum : 0;
+    const previo = f.id ? E.registros[f.id] : null;
+    if (previo && previo.estado !== 'ANULADO' && previo.item === p.c && previo.fecha <= f.fecha && cuenta(previo.fecha)) {
+      lleva -= Number(previo.cantidad) || 0;
+    }
+    lleva = L.redondear(lleva, 6);
+    const tol = Math.max(1e-6, (Number(p.t) || 0) * 0.001);
+    const falta = L.redondear(pl.prog - lleva, 6);
+    const t = totalForm();
+    const nuevo = !t.error && cuenta(f.fecha) ? t.total : 0;
+    let h = '<div class="plan-form ' + (falta > tol ? 'mal' : 'bien') + '">Hasta el ' + dia + ' debía llevar <b>' +
+      L.fmtCant(pl.prog) + ' ' + u + '</b> · lleva <b>' + L.fmtCant(lleva) + '</b>';
+    h += falta > tol ? '<br>Faltan <b>' + L.fmtCant(falta) + ' ' + u + '</b> para estar al día'
+                     : '<br>✓ Ya está al día (meta diaria ' + L.fmtCant(pl.porDia) + ' ' + u + ')';
+    if (nuevo > 0) {
+      const resto = L.redondear(pl.prog - lleva - nuevo, 6);
+      h += '<small>Con esta cantidad llegaría a ' + L.fmtCant(lleva + nuevo) + ' → ' +
+        (resto > tol ? 'aún faltarían ' + L.fmtCant(resto) + ' ' + u : 'queda al día ✓') + '</small>';
+    }
+    return h + '</div>';
+  }
+
   function refrescarTotal() {
     const f = E.form;
     const p = E.mapa[f.item];
@@ -657,6 +757,8 @@
     const el = $('#total-form');
     if (el && p) el.innerHTML = t.error ? '<span class="tenue">' + esc(t.error) + '</span>'
       : 'Total: <b>' + L.fmtCant(t.total) + ' ' + esc(p.u) + '</b>';
+    const pf = $('#plan-form');
+    if (pf) pf.innerHTML = htmlPlanForm();
     if (f.modo === 'medidas') {
       f.lineas.forEach(function (ln, i) {
         const pe = $('#parcial-' + i);
@@ -941,7 +1043,9 @@
     });
     h += '<button class="btn ancho" data-accion="otra-obra">＋ Vincular otra obra</button>' +
       '<button class="btn peligro ancho" data-accion="quitar-obra">Quitar esta obra del celular</button></section>';
-    h += '<p class="tenue centro">Metrado de Campo v' + VERSION_APP + '</p>';
+    h += '<section class="caja"><h3>La app</h3><p>Versión instalada: <b>' + VERSION_APP + '</b></p>' +
+      '<p class="tenue">Dirección: ' + esc(location.origin + location.pathname) + '</p>' +
+      '<button class="btn ancho" data-accion="buscar-actualizacion">Buscar actualización</button></section>';
     return h;
   };
 
@@ -1059,6 +1163,60 @@
     'metrar-esta': function (el) { nuevoRegistro(el.dataset.c); E.form.fecha = L.hoyISO(); ir('form'); },
     'metrar-plan': function (el) { nuevoRegistro(el.dataset.c); ir('form'); },
     'ver-todo-plan': function () { E.verTodoPlan = !E.verTodoPlan; render(); },
+    rapido: function (el) {
+      const p = E.mapa[el.dataset.c];
+      const cant = L.redondear(Number(el.dataset.cant), 6);
+      if (!p || !(cant > 0)) return;
+      if (!confirm('¿Anotar ' + L.fmtCant(cant) + ' ' + p.u + ' de la partida ' + p.c + '\n' + p.d + '\n\nel ' +
+                   L.diaSemana(E.fecha) + ' ' + L.fechaCorta(E.fecha) + '?')) return;
+      const ahora = new Date().toISOString();
+      const id = L.idNuevo(E.disp.id.slice(-4));
+      E.registros[id] = {
+        id: id, fecha: E.fecha, item: p.c, desc: p.d, und: p.u, cantidad: cant, medidas: null, medidas_txt: '',
+        ubicacion: '', obs: '', estado: 'ACTIVO', registrado: ahora, modificado: ahora, pend: true,
+      };
+      if (!guardarRegistros()) return;
+      E.recientes = recordar(E.recientes, p.c, 12);
+      LS.guardar(k('recientes'), E.recientes);
+      aviso('Anotado ✓ ' + L.fmtCant(cant) + ' ' + p.u + ' — ' + p.c + ' el ' + L.fechaCorta(E.fecha).slice(0, 5) +
+            ' (tóquelo en la lista para corregir)', 'ok');
+      render();
+      programarSync(1200);
+    },
+    'ver-resumen': function () { ir('resumen'); },
+    'copiar-resumen': async function () {
+      const t = $('#txt-resumen');
+      if (!t) return;
+      try {
+        await navigator.clipboard.writeText(t.value);
+        aviso('Resumen copiado ✓ Péguelo donde quiera.', 'ok');
+      } catch (e) {
+        t.focus();
+        t.select();
+        aviso('Mantenga presionado el texto y elija «Copiar».', 'alerta');
+      }
+    },
+    'compartir-resumen': async function () {
+      const t = $('#txt-resumen');
+      if (!t) return;
+      try {
+        if (navigator.share) {
+          await navigator.share({ text: t.value });
+          return;
+        }
+        await navigator.clipboard.writeText(t.value);
+        aviso('Resumen copiado ✓', 'ok');
+      } catch (e) { /* canceló */ }
+    },
+    'buscar-actualizacion': async function () {
+      if (!navigator.onLine) return aviso('Sin señal: no se puede buscar la versión nueva.', 'alerta');
+      aviso('Buscando versión nueva…');
+      try {
+        if (E.sw) await E.sw.update();
+      } catch (e) { /* nada */ }
+      // Si había versión nueva, la app se recarga sola; si no, se recarga para traer los archivos más recientes
+      setTimeout(function () { location.reload(); }, 2500);
+    },
     modo: function (el) {
       const m = el.dataset.m;
       if (E.form.modo === m) return;
@@ -1188,7 +1346,10 @@
   document.addEventListener('change', function (e) {
     const el = e.target;
     if (E.nota && el.dataset.campoNota && E.vista === 'nota') E.nota[el.dataset.campoNota] = el.value;
-    if (E.form && el.dataset.campo === 'fecha' && E.vista === 'form') E.form.fecha = el.value;
+    if (E.form && el.dataset.campo === 'fecha' && E.vista === 'form') {
+      E.form.fecha = el.value;
+      refrescarTotal();
+    }
   });
 
   // ───────────────────────── arranque ─────────────────────────
@@ -1200,8 +1361,15 @@
   window.addEventListener('online', function () { programarSync(600); });
   window.addEventListener('offline', function () { pintarEstado(); });
   document.addEventListener('visibilitychange', function () {
+    if (document.visibilityState === 'hidden') {
+      E.oculto = { hora: Date.now(), eraHoy: E.fecha === L.hoyISO() };
+      return;
+    }
     if (document.visibilityState === 'visible' && obra()) {
-      if (E.fecha !== L.hoyISO() && E.vista === 'hoy' && !escribiendo()) {
+      // Vuelve a «hoy» solo si estaba en hoy y cambió el día, o si la app estuvo cerrada más de 2 horas
+      const o = E.oculto;
+      const volverAHoy = o && E.fecha !== L.hoyISO() && (o.eraHoy || Date.now() - o.hora > 2 * 3600 * 1000);
+      if (volverAHoy && (E.vista === 'hoy' || E.vista === 'resumen') && !escribiendo()) {
         E.fecha = L.hoyISO();
         render();
       }
@@ -1213,7 +1381,25 @@
   }, 60000);
 
   if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('sw.js').catch(function () { /* sin modo sin conexión */ });
+    // Si llega una versión nueva de la app, se recarga sola para usarla (salvo que esté escribiendo un metrado)
+    const habiaVersion = !!navigator.serviceWorker.controller;
+    let recargando = false;
+    navigator.serviceWorker.addEventListener('controllerchange', function () {
+      if (!habiaVersion || recargando) return;
+      const ocupado = (E.vista === 'form' && E.form && E.form.sucio) || (E.vista === 'nota' && E.nota && E.nota.sucio);
+      if (ocupado) {
+        aviso('Hay una versión nueva de la app: se aplicará al volver a abrirla.', 'alerta');
+        return;
+      }
+      recargando = true;
+      location.reload();
+    });
+    navigator.serviceWorker.register('sw.js').then(function (reg) {
+      E.sw = reg;
+      document.addEventListener('visibilitychange', function () {
+        if (document.visibilityState === 'visible' && navigator.onLine) reg.update().catch(function () { /* nada */ });
+      });
+    }).catch(function () { /* sin modo sin conexión */ });
   }
   if (navigator.storage && navigator.storage.persist) {
     navigator.storage.persist().catch(function () { /* nada */ });

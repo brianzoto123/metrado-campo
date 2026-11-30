@@ -1,11 +1,14 @@
 /* Metrado de Campo — guarda la app en el celular para que abra sin internet.
    Al publicar una versión nueva, cambie VERSION: el celular la descarga sola la próxima vez que tenga señal. */
-const VERSION = 'mc-v1.1.0';
+const VERSION = 'mc-v1.3.0';
 const ARCHIVOS = ['./', 'index.html', 'estilos.css', 'logica.js', 'app.js', 'manifest.webmanifest',
                   'icono-192.png', 'icono-512.png'];
 
 self.addEventListener('install', function (e) {
-  e.waitUntil(caches.open(VERSION).then(function (c) { return c.addAll(ARCHIVOS); }).then(function () {
+  // cache: 'reload' = bajar los archivos de internet (no la copia que el navegador guardó hace unos minutos)
+  e.waitUntil(caches.open(VERSION).then(function (c) {
+    return c.addAll(ARCHIVOS.map(function (u) { return new Request(u, { cache: 'reload' }); }));
+  }).then(function () {
     return self.skipWaiting();
   }));
 });

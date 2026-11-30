@@ -145,6 +145,10 @@ small { display: block; font-size: 13px; }
   margin-top: 14px; padding: 12px; border-radius: 10px; background: #e8f8f5; text-align: right; font-size: 18px;
 }
 .total b { font-size: 22px; color: var(--verde); }
+.plan-form { margin-top: 8px; padding: 10px 12px; border-radius: 10px; font-size: 15px; line-height: 1.5; }
+.plan-form.mal { background: #fdedec; color: var(--rojo); border: 1px solid #f5b7b1; }
+.plan-form.bien { background: #e8f8f5; color: #145a32; border: 1px solid #a9dfbf; }
+.plan-form small { margin-top: 4px; color: var(--texto); }
 .fila-boton { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 8px; color: var(--texto); font-weight: 400; }
 
 /* avance */
@@ -166,6 +170,17 @@ small { display: block; font-size: 13px; }
 .tarjeta.meta.cumplida { background: #f3fbf6; }
 .tarjeta.meta small { margin-top: 2px; }
 .chip.critica { background: #fadbd8; color: var(--rojo); }
+.rapido { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; }
+.rapido span { font-size: 13px; color: var(--tenue); width: 100%; }
+.mini-btn {
+  border: 1px solid var(--azul); background: #eaf2f8; color: var(--azul); border-radius: 8px; padding: 8px 10px;
+  font: inherit; font-size: 14px; min-height: 40px;
+}
+.mini-btn:active { background: var(--azul); color: #fff; }
+.res-titulo { margin-top: 14px; }
+.res-grupo { font-size: 12px; font-weight: 700; color: var(--azul); text-transform: uppercase; margin: 10px 2px 4px; }
+.tarjeta.res { cursor: default; }
+.txt-resumen { font-family: ui-monospace, Consolas, monospace; font-size: 13px; line-height: 1.45; white-space: pre-wrap; }
 .proximas { padding: 8px 12px; }
 .fila-prox { display: flex; justify-content: space-between; gap: 10px; padding: 6px 0; border-bottom: 1px solid #eef0f0; font-size: 14px; }
 .fila-prox:last-child { border-bottom: 0; }
